@@ -13,6 +13,8 @@
 const STEP_MS = 15 * 60_000;
 const FAST = 8, SLOW = 32, MOM_N = 32, MOM_MIN = 0.01;
 const BUY_PCT = 60, STOP = 0.015, TRAIL = 0.025, FEE = 0.003;
+const COOLDOWN = 8; // steps to sit out after an exit: a stopped-out trend that
+// immediately re-triggers is usually whipsaw, and each round trip costs 0.6% in fees
 const HOLD = { action: 'hold' } as const;
 
 interface Asset {
@@ -22,6 +24,7 @@ interface Asset {
   peak: number;
   pending: { side: 'buy' | 'sell'; t: number; spend: number } | null;
   lastClose: number;
+  cooldownUntil: number;  // candle index before which re-entry is blocked
 }
 const assets = new Map<string, Asset>();
 let cash = 1.0;
@@ -56,7 +59,7 @@ function decide(line: string): object {
   const o = Number(BigInt(open)), k = Number(BigInt(close));
   if (!(o > 0) || !(k > 0)) return HOLD;
   let a = assets.get(asset);
-  if (!a) assets.set(asset, (a = { closes: [], qty: 0, entry: 0, peak: 0, pending: null, lastClose: k }));
+  if (!a) assets.set(asset, (a = { closes: [], qty: 0, entry: 0, peak: 0, pending: null, lastClose: k, cooldownUntil: 0 }));
   if (a.pending && (t as number) === a.pending.t + STEP_MS) {
     if (a.pending.side === 'buy') {
       const spend = Math.min(a.pending.spend, cash);
@@ -77,11 +80,12 @@ function decide(line: string): object {
     const trendDown = h.length >= SLOW && ema(h, FAST) < ema(h, SLOW);
     if (trendDown || k < a.entry * (1 - STOP) || k < a.peak * (1 - TRAIL)) {
       a.pending = { side: 'sell', t: t as number, spend: 0 };
+      a.cooldownUntil = h.length + COOLDOWN;
       return { action: 'sell', pct: 100 };
     }
     return HOLD;
   }
-  if (h.length < Math.max(SLOW, MOM_N) + 2) return HOLD;
+  if (h.length < Math.max(SLOW, MOM_N) + 2 || h.length < a.cooldownUntil) return HOLD;
   const mom = k / h[h.length - 1 - MOM_N] - 1;
   if (ema(h, FAST) > ema(h, SLOW) && mom > MOM_MIN) {
     const pct = Math.min(BUY_PCT, Math.floor((cash / equity) * 100));
